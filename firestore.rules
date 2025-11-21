@@ -1,0 +1,63 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+  
+    // Helper function to get user's role and companyId from their user document.
+    function getUserData(userId) {
+      return get(/databases/$(database)/documents/users/$(userId)).data;
+    }
+
+    // Rules for the 'users' collection
+    match /users/{userId} {
+      // A user can read their own data. CompanyAdmins and SuperAdmins can read any user in their company.
+      allow read: if request.auth != null && (
+        request.auth.uid == userId ||
+        (getUserData(request.auth.uid).role == 'CompanyAdmin' && getUserData(request.auth.uid).companyId == resource.data.companyId) ||
+        getUserData(request.auth.uid).role == 'SuperAdmin'
+      );
+      // A user can create their own user document on signup.
+      allow create: if request.auth != null && request.auth.uid == userId;
+      // A user can update their own data. Admins can update users in their company.
+      allow update: if request.auth != null && (
+        request.auth.uid == userId ||
+        (getUserData(request.auth.uid).role == 'CompanyAdmin' && getUserData(request.auth.uid).companyId == request.resource.data.companyId) ||
+        getUserData(request.auth.uid).role == 'SuperAdmin'
+      );
+      // Users cannot delete their own accounts through this rule. Deletion should be handled by a backend process.
+      allow delete: if request.auth != null && (
+        (getUserData(request.auth.uid).role == 'CompanyAdmin' && getUserData(request.auth.uid).companyId == resource.data.companyId) ||
+        getUserData(request.auth.uid).role == 'SuperAdmin'
+      );
+    }
+    
+    // Rules for the 'companies' collection
+    match /companies/{companyId} {
+      // SuperAdmins can do anything. CompanyAdmins can read/update their own company.
+      allow read, update: if request.auth != null && (getUserData(request.auth.uid).role == 'SuperAdmin' || (getUserData(request.auth.uid).role == 'CompanyAdmin' && getUserData(request.auth.uid).companyId == companyId));
+      // Only SuperAdmins can create or delete companies.
+      allow create, delete: if request.auth != null && getUserData(request.auth.uid).role == 'SuperAdmin';
+    }
+
+    // Generic rules for all company-specific data collections.
+    // This applies to: app_documents, risks, action_items, incidents, audits,
+    // training_records, training_types, positions, and invitations.
+    match /{collection}/{docId} {
+      // Check if the collection is one of the company-specific ones.
+      function isCompanyData() {
+        return collection in ['app_documents', 'risks', 'action_items', 'incidents', 'audits', 'training_records', 'training_types', 'positions', 'invitations'];
+      }
+
+      // Allow read/write access if the user is a SuperAdmin OR
+      // if the document's companyId matches the user's companyId.
+      allow read, create, update, delete: if request.auth != null && isCompanyData() &&
+        (
+          getUserData(request.auth.uid).role == 'SuperAdmin' || 
+          (
+            (resource == null && request.resource.data.companyId == getUserData(request.auth.uid).companyId) || // Create
+            (resource != null && resource.data.companyId == getUserData(request.auth.uid).companyId) // Read, Update, Delete
+          )
+        );
+    }
+  }
+}
